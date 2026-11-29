@@ -1,0 +1,24 @@
+services:
+  bot:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_PATH: /data/bot.db
+    volumes:
+      - gossip-data:/data
+    restart: unless-stopped
+    stop_grace_period: 35s
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+
+volumes:
+  gossip-data:
