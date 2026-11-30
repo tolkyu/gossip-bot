@@ -16,7 +16,7 @@ import pytest
 
 from bot import texts
 from tests.conftest import GROUP, OTHER, USER
-from tests.test_qa_support import FAULTS, QAHarness, logbuf, qa  # noqa: F401
+from tests.test_qa_support import FAULTS, MIGRATED_TO, QAHarness, logbuf, qa  # noqa: F401
 
 ADMIN = 777000111
 POSTS = ("SendMessage", "SendPhoto", "SendVideo")
@@ -281,10 +281,10 @@ def test_group_send_failure_classification(qa, fault, media):
     assert h.quota_total() == quota
     assert (h.ctx.drafts.get(USER) is not None) is kept
     if kept:
-        # immediate retry is allowed (cooldown restored); after a migration the bot is halted
+        # immediate retry is allowed (cooldown restored); after a migration it goes to the
+        # new chat (R80)
         h.run(h.press(USER, f"dr:ok:{nonce}"))
-        published = 0 if fault == "migrate" else 1
-        assert h.count("published") == published and h.quota_total() == published
+        assert h.count("published") == 1 and h.quota_total() == 1
     else:
         # ambiguous: user cannot blindly resend (cooldown stays) and button is dead
         h.run(h.press(USER, f"dr:ok:{nonce}"))
@@ -311,18 +311,19 @@ def test_rate_limited_group_send_shows_the_retry_delay(qa):
     assert "7" in h.last_texts()
 
 
-def test_migration_tells_user_bot_is_unavailable_and_stops_publishing(qa):
-    """R51: migrate_to_chat_id -> users are told the bot is temporarily unavailable."""
+def test_migration_moves_the_group_and_the_next_publish_goes_to_the_new_chat(qa):
+    """R80 (supersedes R51): the failed send is refunded and the user may press again."""
     h = qa
     h.run(h.draft("x"))
     nonce = h.nonce()
     h.session.fail_at(h.session.n + 2, FAULTS["migrate"])
     h.run(h.press(USER, f"dr:ok:{nonce}"))
-    assert h.ctx.halted and h.quota_total() == 0
-    assert h.last_texts() == texts.BOT_UNAVAILABLE
+    assert not h.rt.halted and h.quota_total() == 0
+    assert h.last_texts() == texts.PUBLISH_FAILED and h.group_chat() == MIGRATED_TO
     h.run(h.press(USER, f"dr:ok:{nonce}"))
-    assert h.last_texts() == texts.BOT_UNAVAILABLE
-    assert len(h.session.sent(GROUP)) == 1  # only the failed attempt ever reached the group
+    assert h.last_texts().startswith(texts.PUBLISH_SUCCESS)
+    assert len(h.session.sent(GROUP)) == 1  # only the failed attempt reached the old chat
+    assert len(h.session.sent(MIGRATED_TO)) == 1
 
 
 def test_confirmation_dm_failure_never_changes_status_or_resends(qa):
@@ -380,7 +381,7 @@ def test_32_simultaneous_users_distinct_numbers_no_cross_talk(qa):
     )
     for p in posts:  # each post carries its own number in text and buttons
         num = int(p["text"].split("№")[1][:3])
-        assert p["reply_markup"]["inline_keyboard"][0][0]["url"].endswith(f"r_{num}")
+        assert p["reply_markup"]["inline_keyboard"][0][0]["url"].endswith(f"r_{h.token}_{num}")
     # every user confirmation points at that user's own post
     for u in users:
         assert f"msg-{u}" not in "".join(d["text"] for d in h.dms(u)[-1:])
@@ -392,15 +393,15 @@ def test_parallel_requests_cannot_bypass_cooldown_or_daily_quota(qa):
 
     h = qa
     uid = 123
-    first = limits.reserve(h.ctx, uid, "gossip", None)
-    second = limits.reserve(h.ctx, uid, "gossip", None)
+    first = limits.reserve(h.gc, uid, "gossip", None)
+    second = limits.reserve(h.gc, uid, "gossip", None)
     assert isinstance(second, limits.Refused) and second.kind == "cooldown"
     # at 9/10 with the cooldown cleared the atomic quota check still yields exactly one winner
     h2_key = first.qkey
     h.db.conn.execute("UPDATE quota SET count=9 WHERE key=?", (h2_key,))
-    h.ctx.cooldowns._last.clear()
-    won = limits.reserve(h.ctx, uid, "gossip", None)
-    h.ctx.cooldowns._last.clear()
-    lost = limits.reserve(h.ctx, uid, "gossip", None)
+    h.rt.cooldowns._last.clear()
+    won = limits.reserve(h.gc, uid, "gossip", None)
+    h.rt.cooldowns._last.clear()
+    lost = limits.reserve(h.gc, uid, "gossip", None)
     assert isinstance(won, limits.Reservation) and isinstance(lost, limits.Refused)
     assert lost.kind == "daily" and h.quota_total() == 10

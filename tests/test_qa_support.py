@@ -158,9 +158,12 @@ def forbidden(method: Any) -> BaseException:
     return TelegramForbiddenError(method=method, message="Forbidden: SECRETMARK blocked")
 
 
+MIGRATED_TO = -1009876543210  # a valid supergroup id: R80 moves the group row there
+
+
 def migrate(method: Any) -> BaseException:
     return TelegramMigrateToChat(
-        method=method, message="SECRETMARK migrated", migrate_to_chat_id=-1
+        method=method, message="SECRETMARK migrated", migrate_to_chat_id=MIGRATED_TO
     )
 
 

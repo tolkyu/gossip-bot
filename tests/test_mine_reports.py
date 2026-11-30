@@ -21,6 +21,13 @@ D = DeleteMessage(chat_id=1, message_id=1)
 ADMIN, ADMIN2 = 777000001, 777000002
 
 
+def stats_text(today, week, total, replies, confessions=0, polls=0):
+    body = texts.STATS.format(
+        gossip_today=today, gossip_week=week, gossip_total=total, replies_total=replies
+    )
+    return body + "\n" + texts.STATS_FORMATS.format(confessions=confessions, polls=polls)
+
+
 def alerts(h):
     return [p["text"] for p in h.session.sent(method="AnswerCallbackQuery") if p.get("text")]
 
@@ -50,13 +57,14 @@ def test_my_list_pages_and_ownership(h):
     async def go():
         await h.say(USER, texts.BTN_MY)
         first = h.dms()[-1]
-        assert callbacks(first)[:10] == [f"dl:{i}" for i in reversed(mine[2:])]
-        assert "my:1" in callbacks(first)
+        assert callbacks(first)[:10] == [f"dl:{h.token}:{i}" for i in reversed(mine[2:])]
+        assert f"my:{h.token}:1" in callbacks(first)
         assert texts.MY_PAGE.format(page=1, pages=2) in first["text"]
         await h.press(USER, "my:1")
         second = h.session.sent(USER, method="EditMessageText")[-1]
-        assert callbacks(second)[:2] == [f"dl:{mine[1]}", f"dl:{mine[0]}"]
-        assert "my:0" in callbacks(second) and "my:2" not in callbacks(second)
+        assert callbacks(second)[:2] == [f"dl:{h.token}:{mine[1]}", f"dl:{h.token}:{mine[0]}"]
+        assert f"my:{h.token}:0" in callbacks(second)
+        assert f"my:{h.token}:2" not in callbacks(second)
         await h.press(USER, "my:99")  # clamped, no crash
         await h.say(OTHER, texts.BTN_MY)
 
@@ -75,8 +83,7 @@ def test_my_empty_and_non_member(h):
 
 def test_delete_own_success_and_reports_closed(h):
     pub = h.seed(USER)
-    with h.db.tx() as conn:
-        conn.execute("INSERT INTO reports VALUES (?, ?, 'open')", (pub, "b" * 64))
+    h.insert_report(pub, "b" * 64)
 
     async def go():
         await h.press(USER, f"dl:{pub}")
@@ -163,8 +170,7 @@ def test_delete_ownership_rechecked_after_row_changes(h):
 def test_delete_race_with_concurrent_admin_delete_is_clean(h):
     pub = h.seed(USER)
     h.make_admin(ADMIN)
-    with h.db.tx() as conn:
-        conn.execute("INSERT INTO reports VALUES (?, ?, 'open')", (pub, "c" * 64))
+    h.insert_report(pub, "c" * 64)
 
     async def go():
         gate = asyncio.Event()
@@ -192,7 +198,7 @@ def test_restart_then_delete_own(h):
 
     async def after():
         await h.say(USER, texts.BTN_MY)
-        assert callbacks(h.dms()[-1])[0] == "dl:1"
+        assert callbacks(h.dms()[-1])[0] == f"dl:{h.token}:1"
         await h.press(USER, "dy:1")
 
     h.run(after())
@@ -220,7 +226,7 @@ def test_report_flow_notifies_admins_once_without_identity(h):
     async def go():
         await h.say(OTHER, f"/start p_{pub}")
         assert h.last_texts(OTHER) == texts.REPORT_CONFIRM.format(number=pub)
-        assert callbacks(h.dms(OTHER)[-1]) == [f"rp:{pub}", f"rn:{pub}", "mn"]
+        assert callbacks(h.dms(OTHER)[-1]) == [f"rp:{h.token}:{pub}", f"rn:{h.token}:{pub}", "mn"]
         await h.press(OTHER, f"rp:{pub}")
         assert h.last_texts(OTHER) == texts.REPORT_SUCCESS.format(number=pub)
         await h.press(USER, f"rp:{pub}")  # second report: counted, no new notification
@@ -231,7 +237,7 @@ def test_report_flow_notifies_admins_once_without_identity(h):
     assert h.rows("SELECT count(*) FROM reports WHERE status='open'") == [(2,)]
     for admin in (ADMIN, ADMIN2):
         (dm,) = h.dms(admin)
-        assert callbacks(dm) == [f"mo:d:{pub}", f"mo:x:{pub}", "mn"]
+        assert callbacks(dm) == [f"mo:d:{h.token}:{pub}", f"mo:x:{h.token}:{pub}", "mn"]
         assert f"https://t.me/c/1234567890/{5000 + pub}" in dm["text"]
         blob = json.dumps(dm, ensure_ascii=False)
         assert not re.search(r"[0-9a-f]{64}", blob)
@@ -252,7 +258,7 @@ def test_report_on_unknown_row_has_no_link_and_only_dismiss(h):
 
     h.run(go())
     (dm,) = [p for p in h.dms(ADMIN) if "reply_markup" in p][:1]
-    assert callbacks(dm) == [f"mo:x:{pub}", "mn"] and "t.me" not in dm["text"]
+    assert callbacks(dm) == [f"mo:x:{h.token}:{pub}", "mn"] and "t.me" not in dm["text"]
     assert alerts(h) == [texts.MOD_FAILED_ALERT]
     assert not deletions(h)
     assert h.rows("SELECT status FROM reports") == [("dismissed",)]
@@ -328,9 +334,8 @@ def test_admin_unreachable_does_not_block_report_or_other_admins(h):
 def test_moderation_authz_and_actions(h):
     pub = h.seed(USER)
     h.make_admin(ADMIN)
-    with h.db.tx() as conn:
-        conn.execute("INSERT INTO reports VALUES (?, ?, 'open')", (pub, "d" * 64))
-        conn.execute("INSERT INTO reports VALUES (?, ?, 'open')", (pub, "e" * 64))
+    h.insert_report(pub, "d" * 64)
+    h.insert_report(pub, "e" * 64)
 
     async def go():
         await h.say(OTHER, "/moderation")
@@ -345,7 +350,7 @@ def test_moderation_authz_and_actions(h):
         await h.say(ADMIN, "/moderation")
         listing = h.dms(ADMIN)[-1]
         assert texts.MOD_COUNT.format(count=2) in listing["text"]
-        assert callbacks(listing) == [f"mo:d:{pub}", f"mo:x:{pub}", "mn"]
+        assert callbacks(listing) == [f"mo:d:{h.token}:{pub}", f"mo:x:{h.token}:{pub}", "mn"]
         await h.press(ADMIN, f"mo:d:{pub}")
 
     h.run(go())
@@ -375,8 +380,7 @@ def test_admin_and_user_delete_behave_identically(h, exc, ok):
     mine, theirs = h.seed(USER), h.seed(USER)
     h.make_admin(ADMIN)
     for pub in (mine, theirs):
-        with h.db.tx() as conn:
-            conn.execute("INSERT INTO reports VALUES (?, ?, 'open')", (pub, "f" * 64))
+        h.insert_report(pub, "f" * 64)
 
     async def go():
         h.session.script("DeleteMessage", exc)
@@ -406,9 +410,7 @@ def test_stats_boundaries_use_kyiv_day_and_monday_week(h):
         h.seed(USER, status=status, day="2023-11-15")
     h.seed(USER, chat=-1009999999999, day="2023-11-15")
     h.run(h.say(USER, texts.BTN_STATS))
-    assert h.last_texts() == texts.STATS.format(
-        gossip_today=1, gossip_week=3, gossip_total=5, replies_total=2
-    )
+    assert h.last_texts() == stats_text(1, 3, 5, 2)
 
 
 def test_stats_on_sunday_and_monday(h):
@@ -418,14 +420,10 @@ def test_stats_on_sunday_and_monday(h):
     h.clock.wall = sunday
     h.run(h.say(USER, texts.BTN_STATS))
     # Sunday 11-19: week began Monday 11-13; the row dated 11-20 is in the future
-    assert h.last_texts() == texts.STATS.format(
-        gossip_today=1, gossip_week=2, gossip_total=3, replies_total=0
-    )
+    assert h.last_texts() == stats_text(1, 2, 3, 0)
     h.clock.wall = int(datetime(2023, 11, 20, 12, tzinfo=UTC).timestamp())
     h.run(h.say(USER, texts.BTN_STATS))
-    assert h.last_texts() == texts.STATS.format(
-        gossip_today=1, gossip_week=1, gossip_total=3, replies_total=0
-    )
+    assert h.last_texts() == stats_text(1, 1, 3, 0)
 
 
 def test_stats_requires_membership_and_discards_draft(h):

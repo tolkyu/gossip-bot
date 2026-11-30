@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -188,13 +189,18 @@ def test_unauthorized_token_exits_1_and_never_prints_the_token(tmp_path):
     assert [m for m, _ in stub.hits] == ["getMe"]
 
 
-def test_bot_without_delete_rights_aborts_before_polling(tmp_path):
+def test_bot_without_delete_rights_starts_and_polls_with_the_group_pending(tmp_path):
+    """R89 supersedes the old exit 1: rights are judged by the reconcile loop, not at startup."""
     with Stub("not_admin") as stub:
-        proc = run_bot(tmp_path, stub)
+        proc = run_bot(tmp_path, stub, interrupt=4)
     methods = [m for m, _ in stub.hits]
-    assert proc.returncode == 1 and "getUpdates" not in methods and "setMyCommands" not in methods
+    assert proc.returncode == 0, proc.stderr
+    assert "getUpdates" in methods and "setMyCommands" in methods and "getChatMember" in methods
     assert_clean_output(proc)
-    assert "startup_failed exc=RuntimeError" in proc.stderr
+    assert "startup_failed" not in proc.stderr
+    raw = sqlite3.connect(tmp_path / "smoke.db")
+    assert raw.execute("SELECT status FROM groups").fetchall() == [("pending",)]
+    raw.close()
 
 
 def test_unreachable_api_exits_1_cleanly(tmp_path):
@@ -210,15 +216,16 @@ def test_full_startup_polling_and_graceful_interrupt_exit_0(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert_clean_output(proc)
     methods = [m for m, _ in stub.hits]
-    assert methods[:3] == ["getMe", "getChat", "getChatMember"]
+    assert methods[0] == "getMe"  # R89: no rights check before polling
     assert {"deleteWebhook", "setMyCommands", "getUpdates"} <= set(methods)
     polling = next(f for m, f in stub.hits if m == "getUpdates")
-    assert json.loads(polling["allowed_updates"]) == ["message", "callback_query"]
+    assert json.loads(polling["allowed_updates"]) == ["message", "callback_query", "my_chat_member"]
     sets = [f for m, f in stub.hits if m == "setMyCommands"]
     assert len(sets) == 1
     commands = json.loads(sets[0]["commands"])
     assert [c["command"] for c in commands] == [
-        "start", "menu", "gossip", "mygossips", "stats", "rules", "privacy", "help", "cancel",
+        "start", "menu", "gossip", "confess", "poll", "mygossips", "groups", "stats", "rules",
+            "privacy", "help", "cancel",
     ]  # fmt: skip
     assert "moderation" not in [c["command"] for c in commands]  # R62
     assert json.loads(sets[0]["scope"]) == {"type": "all_private_chats"}  # R55
@@ -237,14 +244,16 @@ def test_full_startup_polling_and_graceful_interrupt_exit_0(tmp_path):
 
 
 def test_restart_marks_leftover_pending_unknown(tmp_path):
+    from bot import groups
     from bot.db import Database
 
     seed = Database(str(tmp_path / "smoke.db"))
+    gid = groups.ensure_legacy(seed, GROUP, "2026-01-01", 0).id
     with seed.tx() as conn:
         conn.execute(
-            "INSERT INTO publications (chat_id, kind, status, day, owner_hash) "
-            "VALUES (?, 'gossip', 'pending', '2026-01-01', ?)",
-            (GROUP, "a" * 64),
+            "INSERT INTO publications (group_id, number, chat_id, kind, status, day, owner_hash) "
+            "VALUES (?, 1, ?, 'gossip', 'pending', '2026-01-01', ?)",
+            (gid, GROUP, "a" * 64),
         )
     seed.close()
     with Stub("ok") as stub:

@@ -13,7 +13,7 @@ def env(**kw):
 def test_defaults_and_values():
     s = load_settings(env())
     assert (s.rate_limit, s.daily_limit, s.timezone) == (60, 10, "Europe/Kyiv")
-    assert s.group_chat_id < 0 and isinstance(s.secret, bytes)
+    assert s.legacy_chat_id < 0 and isinstance(s.secret, bytes)
 
 
 @pytest.mark.parametrize(
@@ -22,7 +22,6 @@ def test_defaults_and_values():
         ("BOT_TOKEN", None),
         ("BOT_TOKEN", "  "),
         ("BOT_TOKEN", "nocolon"),
-        ("GROUP_CHAT_ID", None),
         ("GROUP_CHAT_ID", "12345"),
         ("GROUP_CHAT_ID", "0"),
         ("GROUP_CHAT_ID", "abc"),
@@ -50,3 +49,12 @@ def test_invalid_names_variable_not_value(var, value):
 def test_optional_overrides():
     s = load_settings(env(RATE_LIMIT_SECONDS="5", DAILY_MESSAGE_LIMIT="2", TIMEZONE="UTC"))
     assert (s.rate_limit, s.daily_limit, s.timezone) == (5, 2, "UTC")
+
+
+def test_group_chat_id_is_optional():
+    for blank in (None, "", "  "):
+        values = {**env()}
+        values.pop("GROUP_CHAT_ID", None)
+        if blank is not None:
+            values["GROUP_CHAT_ID"] = blank
+        assert load_settings(values).legacy_chat_id is None

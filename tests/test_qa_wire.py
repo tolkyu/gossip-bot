@@ -229,17 +229,17 @@ def test_delete_error_mapping_through_real_check_response(wire, reply, status):
     assert h.last_texts() != texts.UNEXPECTED_ERROR
 
 
-def test_migration_during_delete_halts_publishing(wire):
+def test_migration_during_delete_moves_the_group_and_publishing_continues(wire):
     h = wire
     pid = h.seed(uid=USER)
     h.session.http["DeleteMessage"].append(
         err(400, "Bad Request: group chat was upgraded", migrate_to_chat_id=-100555)
     )
     h.run(h.press(USER, f"dy:{pid}"))
-    assert h.ctx.halted
+    assert not h.rt.halted and h.group_chat() == -100555  # R80
     h.run(h.draft("x"))
     h.run(h.press(USER, f"dr:ok:{h.nonce()}"))
-    assert h.last_texts() == texts.BOT_UNAVAILABLE and h.session.sent(GROUP) == []
+    assert h.session.sent(GROUP) == [] and len(h.session.sent(-100555)) == 1
 
 
 def test_fake_session_and_wire_session_agree_on_group_post_content(wire, tmp_path):

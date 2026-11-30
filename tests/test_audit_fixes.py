@@ -80,7 +80,7 @@ def test_render_failure_after_reserve_releases_and_returns_to_preview(h, monkeyp
 
     monkeypatch.setattr(publish, "group_buttons", boom)
     with pytest.raises(RuntimeError):
-        h.run(publish.confirm_publish(h.ctx, h.bot, h.ctx.drafts.get(USER), USER))
+        h.run(publish.confirm_publish(h.gc, h.bot, h.ctx.drafts.get(USER), USER))
     assert h.ctx.drafts.get(USER).state == "preview"
     assert h.rows("SELECT status, owner_hash FROM publications") == [("failed", None)]
     assert h.rows("SELECT count(*) FROM quota") == [(0,)]
@@ -95,8 +95,7 @@ def test_render_failure_after_reserve_releases_and_returns_to_preview(h, monkeyp
 
 # --- C: moderation delete needs the delete right -----------------------------------------------
 def _open_report(h, pub):
-    with h.db.tx() as conn:
-        conn.execute("INSERT INTO reports VALUES (?, ?, 'open')", (pub, "d" * 64))
+    h.insert_report(pub, "d" * 64)
 
 
 def test_admin_without_delete_right_cannot_delete_but_can_dismiss(h):

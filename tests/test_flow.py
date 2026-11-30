@@ -14,14 +14,22 @@ def alerts(h):
     return [p["text"] for p in h.session.sent(method="AnswerCallbackQuery") if p.get("text")]
 
 
-def test_authorized_start_shows_four_button_menu(h):
+def test_authorized_start_shows_six_button_menu(h):
     async def go():
         await h.say(USER, "/start")
 
     h.run(go())
     markup = h.dms()[-1]["reply_markup"]
     labels = [b["text"] for row in markup["keyboard"] for b in row]
-    assert labels == [texts.BTN_TELL, texts.BTN_MY, texts.BTN_STATS, texts.BTN_HELP]
+    assert labels == [
+        texts.BTN_TELL,
+        texts.BTN_MY,
+        texts.BTN_CONFESS,
+        texts.BTN_POLL,
+        texts.BTN_STATS,
+        texts.BTN_HELP,
+        texts.BTN_GROUPS,
+    ]
     assert h.session.sent(method="GetChatMember")
 
 

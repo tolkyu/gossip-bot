@@ -182,21 +182,21 @@ def test_midnight_does_not_bypass_cooldown(qa):
 
 def test_definite_failure_refunds_quota_and_cooldown_unknown_does_not(qa):
     h = qa
-    first = limits.reserve(h.ctx, USER, "gossip", None)
-    limits.finalize_failed(h.ctx, first)
-    assert h.quota_total() == 0 and h.ctx.cooldowns.remaining(USER, h.clock.mono, 60) == 0
-    second = limits.reserve(h.ctx, USER, "gossip", None)
-    limits.finalize_unknown(h.ctx, second)
-    assert h.quota_total() == 1 and h.ctx.cooldowns.remaining(USER, h.clock.mono, 60) == 60
+    first = limits.reserve(h.gc, USER, "gossip", None)
+    limits.finalize_failed(h.gc, first)
+    assert h.quota_total() == 0 and h.rt.cooldowns.remaining(USER, h.clock.mono, 60) == 0
+    second = limits.reserve(h.gc, USER, "gossip", None)
+    limits.finalize_unknown(h.gc, second)
+    assert h.quota_total() == 1 and h.rt.cooldowns.remaining(USER, h.clock.mono, 60) == 60
 
 
 def test_refund_when_a_newer_stamp_exists_keeps_the_newer_cooldown(qa):
     h = qa
-    a = limits.reserve(h.ctx, USER, "gossip", None)
+    a = limits.reserve(h.gc, USER, "gossip", None)
     h.clock.advance(61)
-    h.ctx.cooldowns.stamp(USER, h.clock.mono)
-    limits.finalize_failed(h.ctx, a)
-    assert h.ctx.cooldowns.remaining(USER, h.clock.mono, 60) == 60
+    h.rt.cooldowns.stamp(USER, h.clock.mono)
+    limits.finalize_failed(h.gc, a)
+    assert h.rt.cooldowns.remaining(USER, h.clock.mono, 60) == 60
 
 
 # ---------------------------------------------------------------- day boundaries / DST / stats
@@ -225,12 +225,12 @@ def test_quota_resets_exactly_at_local_midnight_on_dst_days(qa):
         (epoch(2026, 3, 29, 0, 0, 0), "2026-03-29"),
         (epoch(2026, 10, 25, 0, 0, 0), "2026-10-25"),
     ):
-        h.ctx.cooldowns._last.clear()
+        h.rt.cooldowns._last.clear()
         h.clock.wall = wall - 1
-        before = limits.reserve(h.ctx, OTHER, "gossip", None)
+        before = limits.reserve(h.gc, OTHER, "gossip", None)
         h.clock.wall = wall
-        h.ctx.cooldowns._last.clear()
-        after = limits.reserve(h.ctx, OTHER, "gossip", None)
+        h.rt.cooldowns._last.clear()
+        after = limits.reserve(h.gc, OTHER, "gossip", None)
         assert before.qkey != after.qkey
         assert h.rows("SELECT day FROM publications WHERE id=?", after.pub_id) == [(day,)]
 
@@ -258,9 +258,10 @@ def test_stats_monday_week_start_and_midnight_boundaries(qa):
         return h.last_texts()
 
     def want(today, week, total, replies=1):
-        return texts.STATS.format(
+        body = texts.STATS.format(
             gossip_today=today, gossip_week=week, gossip_total=total, replies_total=replies
         )
+        return body + "\n" + texts.STATS_FORMATS.format(confessions=0, polls=0)  # R69
 
     assert stats_at(epoch(2026, 3, 29, 23, 59, 59)) == want(3, 4, 10)
     assert stats_at(epoch(2026, 3, 30, 0, 0, 0)) == want(4, 4, 10)
@@ -285,8 +286,6 @@ def env(**kw):
         ("BOT_TOKEN", "abc:def"),
         ("BOT_TOKEN", "12:ab"),
         ("BOT_TOKEN", "123:ab cd"),
-        ("GROUP_CHAT_ID", None),
-        ("GROUP_CHAT_ID", ""),
         ("GROUP_CHAT_ID", "0"),
         ("GROUP_CHAT_ID", "123"),
         ("GROUP_CHAT_ID", "-0"),
@@ -377,7 +376,7 @@ def test_defaults_and_valid_boundaries():
     s = load_settings(env(RATE_LIMIT_SECONDS="1", DAILY_MESSAGE_LIMIT="999999999", TIMEZONE="UTC"))
     assert (s.rate_limit, s.daily_limit) == (1, 999999999)
     assert load_settings(env(ANONYMITY_SECRET="0123456789a" + "b" * 21)).secret
-    assert load_settings(env(GROUP_CHAT_ID="-5")).group_chat_id == -5
+    assert load_settings(env(GROUP_CHAT_ID="-5")).legacy_chat_id == -5
 
 
 def test_timezone_fuzz_never_raises_anything_but_config_error():

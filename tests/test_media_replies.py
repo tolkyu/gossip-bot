@@ -260,7 +260,7 @@ def test_reply_flow_and_reply_to_reply(h):
     assert first["text"].startswith("💬 Анонімна відповідь №002 на №001")
     assert "Плітка" not in first["text"].split("\n")[0]
     urls = [b["url"] for r in first["reply_markup"]["inline_keyboard"] for b in r]
-    assert urls[0].endswith("start=r_2") and urls[2].endswith("start=p_2")
+    assert urls[0].endswith(f"start=r_{h.token}_2") and urls[2].endswith(f"start=p_{h.token}_2")
     assert (
         second["reply_parameters"]["message_id"]
         == h.rows("SELECT message_id FROM publications WHERE id=2")[0][0]
@@ -312,11 +312,7 @@ def test_parent_deleted_after_preview_before_send(h):
 
 def test_parent_missing_in_telegram_is_definite_and_marks_parent(h):
     parent = h.seed(OTHER)
-    with h.db.tx() as conn:
-        conn.execute(
-            "INSERT INTO reports (pub_id, reporter_hash, status) VALUES (?, ?, 'open')",
-            (parent, "a" * 64),
-        )
+    h.insert_report(parent, "a" * 64)
 
     async def go():
         await h.say(USER, f"/start r_{parent}")

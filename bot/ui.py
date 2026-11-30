@@ -23,7 +23,9 @@ Markup = InlineKeyboardMarkup | ReplyKeyboardMarkup | ReplyKeyboardRemove
 def menu_keyboard() -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text=texts.BTN_TELL), KeyboardButton(text=texts.BTN_MY)],
+        [KeyboardButton(text=texts.BTN_CONFESS), KeyboardButton(text=texts.BTN_POLL)],
         [KeyboardButton(text=texts.BTN_STATS), KeyboardButton(text=texts.BTN_HELP)],
+        [KeyboardButton(text=texts.BTN_GROUPS)],
     ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 

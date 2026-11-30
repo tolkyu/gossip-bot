@@ -54,11 +54,8 @@ def test_publish_text_happy_path(h):
     assert "parse_mode" not in post and "entities" not in post
     assert post["link_preview_options"] == {"is_disabled": True}
     urls = [b["url"] for row in post["reply_markup"]["inline_keyboard"] for b in row]
-    assert urls == [
-        "https://t.me/gossip_test_bot?start=r_1",
-        "https://t.me/gossip_test_bot?start=g",
-        "https://t.me/gossip_test_bot?start=p_1",
-    ]
+    base = "https://t.me/gossip_test_bot?start="
+    assert urls == [f"{base}r_{h.token}_1", f"{base}g_{h.token}", f"{base}p_{h.token}_1"]
     ((status, message_id, owner),) = h.rows(
         "SELECT status, message_id, owner_hash FROM publications"
     )
@@ -211,7 +208,7 @@ def test_concurrent_publishes_at_quota_edge(tmp_path):
             d.content, d.intro = publish.Content("text", "t"), "i"
             drafts.append(d)
         return await asyncio.gather(
-            *(publish.confirm_publish(h.ctx, h.bot, d, USER) for d in drafts)
+            *(publish.confirm_publish(h.gc, h.bot, d, USER) for d in drafts)
         )
 
     results = h.run(go())
@@ -329,7 +326,7 @@ def test_cancellation_mid_send_finalizes_unknown_synchronously(h):
     assert h.rows("SELECT count FROM quota") == [(1,)]
 
 
-def test_migrate_is_definite_and_halts(h):
+def test_migrate_is_definite_and_moves_the_group(h):
     async def go():
         await h.draft()
         nonce = h.nonce()
@@ -337,13 +334,14 @@ def test_migrate_is_definite_and_halts(h):
             "SendMessage", TelegramMigrateToChat(M, "migrated", -100999), chat_id=GROUP
         )
         await h.press(USER, f"dr:ok:{nonce}")
-        assert h.ctx.halted and h.last_texts() == texts.BOT_UNAVAILABLE
+        assert not h.rt.halted and h.last_texts() == texts.PUBLISH_FAILED
+        assert h.group_chat() == -100999
         await h.press(USER, f"dr:ok:{nonce}")
 
     h.run(go())
-    assert h.last_texts() == texts.BOT_UNAVAILABLE
-    assert len(h.group_posts()) == 1
-    assert st(h) == ["failed"] and h.rows("SELECT count(*) FROM quota") == [(0,)]
+    assert len(h.group_posts()) == 1 and len(h.session.sent(-100999)) == 1  # R80
+    assert st(h) == ["failed", "published"]
+    assert h.rows("SELECT count(*) FROM quota") == [(1,)]
 
 
 def test_dm_failure_after_publish_keeps_status(h):
@@ -365,7 +363,7 @@ def test_restart_recovery_and_persistence(h):
         nonce = h.nonce()
         h.ctx.drafts.get(USER)  # draft exists only in memory
         # simulate a crash between reserve and send
-        limits.reserve(h.ctx, USER, "gossip", None)
+        limits.reserve(h.gc, USER, "gossip", None)
         return nonce
 
     nonce = h.run(go())
@@ -474,13 +472,9 @@ def test_startup_event_whitelist():
 def test_schema_pragmas_and_constraints(h):
     conn = h.db.conn
     assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
     assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"publications", "quota", "reports"} <= tables
     with pytest.raises(Exception, match="CHECK"):
-        conn.execute(
-            "INSERT INTO publications (chat_id, kind, status, day, owner_hash) "
-            "VALUES (-1, 'gossip', 'unknown', '2025-01-01', ?)",
-            ("a" * 64,),
-        )
+        h.insert_pub(status="unknown", owner_hash="a" * 64)

@@ -21,12 +21,20 @@ ADMIN = 777000111
 
 
 # ---------------------------------------------------------------- R9 / R10 / R31 / R42
-def test_menu_has_exactly_the_four_specified_buttons(qa):
+def test_menu_has_exactly_the_six_specified_buttons(qa):
     h = qa
     h.run(h.say(USER, "/start"))
     kb = h.dms()[-1]["reply_markup"]["keyboard"]
     labels = [b["text"] for row in kb for b in row]
-    assert labels == ["💋 Розповісти плітку", "📝 Мої плітки", "📊 Статистика", "ℹ️ Як це працює"]
+    assert labels == [
+        "💋 Розповісти плітку",
+        "📝 Мої плітки",
+        "🕯 Зізнатися",
+        "🗳 Опитування",
+        "📊 Статистика",
+        "ℹ️ Як це працює",
+        "👥 Мої групи",
+    ]  # R9 amended by R64/R65 (release 1.1) and R83 (release 2.0)
 
 
 def test_help_covers_required_topics(qa):
@@ -54,7 +62,7 @@ def test_my_list_shows_the_kind_of_each_publication(qa):
 
 def test_no_user_facing_cyrillic_outside_texts_module():
     for path in (ROOT / "bot").glob("*.py"):
-        if path.name == "texts.py":
+        if path.name in ("texts.py", "questions.py"):  # questions.py: approved copy file (R71)
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
         docstrings = {
@@ -81,13 +89,20 @@ def test_my_list_scales_linearly_with_group_history(qa):
     import time
 
     h = qa
-    with h.db.tx() as conn:
-        for i in range(1, 20001):
-            conn.execute(
-                "INSERT INTO publications (chat_id, kind, status, day, owner_hash, message_id) "
-                "VALUES (?, 'gossip', 'published', '2026-01-01', ?, ?)",
-                (GROUP, f"{i:064x}", i),
-            )
+    h.insert_many(
+        [
+            {
+                "number": i,
+                "chat_id": GROUP,
+                "kind": "gossip",
+                "status": "published",
+                "day": "2026-01-01",
+                "owner_hash": f"{i:064x}",
+                "message_id": i,
+            }
+            for i in range(1, 20001)
+        ]
+    )
     start = time.perf_counter()
     h.run(h.say(USER, texts.BTN_MY))
     assert time.perf_counter() - start < 1.5

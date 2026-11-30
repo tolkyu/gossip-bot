@@ -33,9 +33,9 @@ _ORIG_MEMBERSHIP = None
 
 
 def _m_membership(mp):
-    from bot import publish
+    from bot import access
 
-    mp.setattr(publish, "membership", _always_true)
+    mp.setattr(access, "membership", _always_true)
 
 
 def _m_ownership(mp):
@@ -94,11 +94,10 @@ def _m_report_limit(mp):
 
 def _m_fail_open(mp):
     global _ORIG_MEMBERSHIP
-    from bot import access, publish
+    from bot import access
 
     _ORIG_MEMBERSHIP = access.membership
     mp.setattr(access, "membership", _fail_open)
-    mp.setattr(publish, "membership", _fail_open)
 
 
 def _m_scrub(mp):

@@ -24,13 +24,17 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class Settings:
     bot_token: str
-    group_chat_id: int
+    legacy_chat_id: int | None
     secret: bytes
     database_path: str
     rate_limit: int
     daily_limit: int
     timezone: str
     tz: ZoneInfo
+    digest_enabled: bool = True
+    question_enabled: bool = True
+    night_enabled: bool = True
+    registration_open: bool = True
 
 
 def _get(env: Mapping[str, str], name: str, default: str | None = None) -> str:
@@ -49,12 +53,19 @@ def _positive(env: Mapping[str, str], name: str, default: str) -> int:
     return int(value)
 
 
+def _flag(env: Mapping[str, str], name: str) -> bool:
+    value = _get(env, name, "1")
+    if value not in ("0", "1"):
+        raise ConfigError(name)
+    return value == "1"
+
+
 def load_settings(env: Mapping[str, str]) -> Settings:
     token = _get(env, "BOT_TOKEN")
     if not TOKEN_RE.fullmatch(token):
         raise ConfigError("BOT_TOKEN")
-    chat = _get(env, "GROUP_CHAT_ID")
-    if not INT_RE.fullmatch(chat) or not MIN_CHAT_ID <= int(chat) < 0:
+    chat = (env.get("GROUP_CHAT_ID") or "").strip()  # optional (R89): only a legacy hint (R88)
+    if chat and (not INT_RE.fullmatch(chat) or not MIN_CHAT_ID <= int(chat) < 0):
         raise ConfigError("GROUP_CHAT_ID")
     secret = _get(env, "ANONYMITY_SECRET")
     if len(secret) < 32 or len(set(secret)) < 10:
@@ -67,4 +78,17 @@ def load_settings(env: Mapping[str, str]) -> Settings:
         tz = ZoneInfo(tzname)
     except (KeyError, ValueError, OSError):
         raise ConfigError("TIMEZONE") from None
-    return Settings(token, int(chat), secret.encode(), path, rate, daily, tzname, tz)
+    return Settings(
+        token,
+        int(chat) if chat else None,
+        secret.encode(),
+        path,
+        rate,
+        daily,
+        tzname,
+        tz,
+        _flag(env, "DIGEST_ENABLED"),
+        _flag(env, "QUESTION_ENABLED"),
+        _flag(env, "CONFESSION_NIGHT_ENABLED"),
+        _flag(env, "REGISTRATION_OPEN"),
+    )

@@ -50,7 +50,7 @@ def test_everything_published_survives_restart_and_stays_usable(qa):
     assert h.session.sent(method="AnswerCallbackQuery")[-1]["text"] == texts.DRAFT_EXPIRED_ALERT
     # ownership (HMAC recompute) still works in the new context
     h.run(h.say(USER, texts.BTN_MY))
-    assert "dl:1" in str(h.dms()[-1]["reply_markup"])
+    assert f"dl:{h.token}:1" in str(h.dms()[-1]["reply_markup"])
     # reply, report and delete still work
     h.run(h.say(OTHER, "/start r_1"))
     h.run(h.say(OTHER, "re"))
@@ -86,10 +86,11 @@ def test_hard_kill_between_reserve_and_send_yields_unknown_never_published(tmp_p
         "from bot.db import Database\n"
         "from bot.drafts import DraftStore\n"
         "from bot.handlers import AppContext\n"
-        "from bot import limits\n"
+        "from bot import groups, limits\n"
         "s=load_settings(json.loads(sys.argv[1]))\n"
         "ctx=AppContext(s,Database(s.database_path),DraftStore(lambda:0.0))\n"
-        "r=limits.reserve(ctx,424242424,'gossip',None)\n"
+        "groups.ensure_legacy(ctx.db,s.legacy_chat_id,'2026-01-01',0)\n"
+        "r=limits.reserve(ctx.single(),424242424,'gossip',None)\n"
         "assert not isinstance(r,limits.Refused)\n"
         "os._exit(0)\n"
     )
@@ -144,11 +145,13 @@ def test_pragmas_and_schema_shape(qa):
     assert q("synchronous") == 2 and q("journal_size_limit") == 0
     cols = {
         t: {r[1] for r in h.db.conn.execute(f"PRAGMA table_info({t})")}
-        for t in ("publications", "quota", "reports")
+        for t in ("publications", "quota", "reports", "bot_runs")
     }
     assert cols == {
         "publications": {
             "id",
+            "group_id",  # release 2.0 (R85, R86)
+            "number",
             "chat_id",
             "kind",
             "parent_id",
@@ -156,12 +159,22 @@ def test_pragmas_and_schema_shape(qa):
             "owner_hash",
             "status",
             "day",
+            "format",  # release 1.1 (R63, R67, R68)
+            "delete_at",
         },
-        "quota": {"key", "day", "count"},
-        "reports": {"pub_id", "reporter_hash", "status"},
+        "quota": {"key", "group_id", "day", "count"},
+        "reports": {"group_id", "pub_id", "reporter_hash", "status"},
+        "bot_runs": {"group_id", "job", "period"},  # R76 job and period key, per group (R85)
     }
     tables = {r[0] for r in h.db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert tables - {"sqlite_sequence"} == {"publications", "quota", "reports"}
+    assert tables - {"sqlite_sequence"} == {
+        "groups",
+        "members",
+        "publications",
+        "quota",
+        "reports",
+        "bot_runs",
+    }
 
 
 # ---------------------------------------------------------------- nothing sensitive on disk

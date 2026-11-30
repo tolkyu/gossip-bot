@@ -53,7 +53,10 @@ def test_command_list_matches_requirement():
         "start",
         "menu",
         "gossip",
+        "confess",
+        "poll",
         "mygossips",
+        "groups",
         "stats",
         "rules",
         "privacy",
@@ -74,7 +77,7 @@ def test_registration_payload_and_scopes(h):
     assert second["scope"] == {"type": "all_group_chats"}
     assert third["scope"] == {"type": "all_private_chats"}
     assert third["commands"] == [{"command": n, "description": d} for n, d in texts.COMMANDS]
-    assert len(third["commands"]) == 9
+    assert len(third["commands"]) == 12
     assert "moderation" not in [c["command"] for c in third["commands"]]
 
 
@@ -341,11 +344,9 @@ def test_home_from_old_message_still_works(h):
 
 def test_preview_keeps_exactly_three_buttons(h):
     h.run(h.draft())
-    assert [b["text"] for b in buttons(h.dms()[-1])] == [
-        texts.BTN_PUBLISH,
-        texts.BTN_EDIT,
-        texts.BTN_CANCEL,
-    ]
+    rows = h.dms()[-1]["reply_markup"]["inline_keyboard"]
+    assert [b["text"] for b in rows[0]] == [texts.BTN_PUBLISH, texts.BTN_EDIT, texts.BTN_CANCEL]
+    assert len(rows) == 2 and len(rows[1]) == 1  # R66: one extra row, the disappearing button
 
 
 def test_list_pagination_and_delete_confirmation_via_commands(h):
@@ -353,15 +354,19 @@ def test_list_pagination_and_delete_confirmation_via_commands(h):
     h.run(h.say(USER, "/mygossips"))
     first = h.dms()[-1]
     data = [b["callback_data"] for b in buttons(first)]
-    assert data[:10] == [f"dl:{i}" for i in reversed(ids[2:])]
-    assert "my:1" in data and data[-1] == "mn"
+    assert data[:10] == [f"dl:{h.token}:{i}" for i in reversed(ids[2:])]
+    assert f"my:{h.token}:1" in data and data[-1] == "mn"
     h.run(h.press(USER, "my:1"))
     page = h.session.sent(USER, method="EditMessageText")[-1]
     assert h.dms()[-1] is first  # paging edits in place, no extra message
-    assert [b["callback_data"] for b in buttons(page)][-2:] == ["my:0", "mn"]
+    assert [b["callback_data"] for b in buttons(page)][-2:] == [f"my:{h.token}:0", "mn"]
     h.run(h.press(USER, f"dl:{ids[0]}"))
     confirm = h.dms()[-1]
-    assert [b["callback_data"] for b in buttons(confirm)] == [f"dy:{ids[0]}", f"dn:{ids[0]}", "mn"]
+    assert [b["callback_data"] for b in buttons(confirm)] == [
+        f"dy:{h.token}:{ids[0]}",
+        f"dn:{h.token}:{ids[0]}",
+        "mn",
+    ]
     assert h.status_of(ids[0]) == "published"
     h.run(h.press(USER, f"dy:{ids[0]}"))
     assert h.status_of(ids[0]) == "deleted"

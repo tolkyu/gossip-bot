@@ -13,6 +13,7 @@ PREVIEW = "preview"
 SENDING = "sending"
 TTL = 900.0
 ALBUM_TTL = 60.0
+TTL_STEPS = (0, 1, 6, 24)  # hours until the post disappears; 0 = never (R66)
 
 
 @dataclass
@@ -25,6 +26,9 @@ class Draft:
     expires: float
     content: Content | None = None
     intro: str | None = None
+    format: str = "gossip"
+    ttl: int = 0
+    group_id: int = 0  # the group named on screen when the draft started (R84)
 
 
 class DraftStore:
@@ -46,9 +50,25 @@ class DraftStore:
         self.sweep()
         return self._drafts.get(uid)
 
-    def begin(self, uid: int, kind: str = "gossip", parent_id: int | None = None) -> Draft:
+    def begin(
+        self,
+        uid: int,
+        kind: str = "gossip",
+        parent_id: int | None = None,
+        fmt: str = "gossip",
+        group_id: int = 0,
+    ) -> Draft:
         self.sweep()
-        draft = Draft(uid, kind, parent_id, ASK, secrets.token_hex(4), self._mono() + TTL)
+        draft = Draft(
+            uid,
+            kind,
+            parent_id,
+            ASK,
+            secrets.token_hex(4),
+            self._mono() + TTL,
+            format=fmt,
+            group_id=group_id,
+        )
         self._drafts[uid] = draft
         return draft
 
@@ -60,12 +80,19 @@ class DraftStore:
         draft.content, draft.intro, draft.state = None, None, ASK
         self._renew(draft)
 
+    def cycle_ttl(self, draft: Draft) -> None:
+        """Next disappearing step; rotates the nonce (R66)."""
+        draft.ttl = TTL_STEPS[(TTL_STEPS.index(draft.ttl) + 1) % len(TTL_STEPS)]
+        self._renew(draft)
+
     def _renew(self, draft: Draft) -> None:
         draft.nonce = secrets.token_hex(4)
         draft.expires = self._mono() + TTL
 
     def remove(self, uid: int, draft: Draft | None = None) -> None:
         current = self._drafts.get(uid)
+        if current is not None and draft is None and current.state == SENDING:
+            return  # D37-4: only the publish that owns a SENDING draft may end it
         if current is not None and (draft is None or current is draft):
             del self._drafts[uid]
 

@@ -60,11 +60,8 @@ def test_authorized_text_publication_end_to_end(qa):
     assert "parse_mode" not in post and "entities" not in post
     assert post["link_preview_options"] == {"is_disabled": True}
     urls = [b["url"] for row in post["reply_markup"]["inline_keyboard"] for b in row]
-    assert urls == [
-        "https://t.me/gossip_test_bot?start=r_1",
-        "https://t.me/gossip_test_bot?start=g",
-        "https://t.me/gossip_test_bot?start=p_1",
-    ]
+    base = "https://t.me/gossip_test_bot?start="
+    assert urls == [f"{base}r_{h.token}_1", f"{base}g_{h.token}", f"{base}p_{h.token}_1"]
     row = h.rows()[0]
     assert row[5] and HEX64.fullmatch(row[5]) and row[6] == "published" and row[4] is not None
     assert "t.me/c/1234567890/" in h.last_texts()
@@ -82,8 +79,7 @@ def test_numbers_shared_never_reused_and_zero_padded(qa):
 
 def test_wide_numbers_beyond_999(qa):
     h = qa
-    with h.db.tx() as c:
-        c.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('publications', 1233)")
+    h.set_sequence(1233)
     h.run(h.publish("a"))
     assert "№1234" in group_sends(h)[0][1]["text"]
 
@@ -502,9 +498,9 @@ def test_my_list_shows_only_own_newest_first_paged_without_text(qa):
     first = h.dms()[-1]
     assert "TEXTMARK" not in first["text"]
     assert first["text"].count("t.me/c/") == 10
-    ids = [int(x) for x in re.findall(r"dl:(\d+)", str(first["reply_markup"]))]
+    ids = [int(x) for x in re.findall(r"dl:[0-9a-f]{20}:(\d+)", str(first["reply_markup"]))]
     assert ids == sorted(ids, reverse=True) and set(ids) <= {*mine, 29}
-    assert len(ids) == 10 and ids[0] == 29 and "my:1" in str(first["reply_markup"])
+    assert len(ids) == 10 and ids[0] == 29 and f"my:{h.token}:1" in str(first["reply_markup"])
     h.run(h.press(USER, "my:2"))
     assert h.session.sent(USER, method="EditMessageText")[-1]["text"].count("t.me/c/") == 4
     h.run(h.press(USER, "my:9999"))
@@ -532,7 +528,7 @@ def test_owner_deletion_flow_nulls_hash_closes_reports_keeps_quota(qa):
     assert count_reports(h) == 1
     quota_before = h.quota_total()
     h.run(h.press(USER, "dl:1"))
-    assert "dy:1" in str(h.dms()[-1]["reply_markup"])
+    assert f"dy:{h.token}:1" in str(h.dms()[-1]["reply_markup"])
     assert h.session.sent(method="DeleteMessage") == []
     mid = h.rows("SELECT message_id FROM publications")[0][0]
     h.run(h.press(USER, "dy:1"))
@@ -601,7 +597,7 @@ def test_report_flow_notifies_human_admins_once_without_identity(qa):
     assert h.dms(ADMIN + 1) and not h.dms(ADMIN + 2)
     blob = str(h.dms(ADMIN + 1)[0])
     assert str(USER) not in blob and str(OTHER) not in blob and not HEX64.search(blob)
-    assert f"mo:d:{pid}" in blob and f"mo:x:{pid}" in blob
+    assert f"mo:d:{h.token}:{pid}" in blob and f"mo:x:{h.token}:{pid}" in blob
     h.run(h.press(USER, f"rp:{pid}"))
     assert last_alert(h)["text"] == texts.REPORT_ALREADY_ALERT
     h.run(h.press(OTHER, f"rp:{pid}"))
@@ -702,4 +698,5 @@ def test_stats_are_aggregate_published_only(qa):
     h.seed(uid=USER, chat=-100999)
     h.run(h.say(USER, texts.BTN_STATS))
     want = texts.STATS.format(gossip_today=1, gossip_week=1, gossip_total=1, replies_total=1)
+    want += "\n" + texts.STATS_FORMATS.format(confessions=0, polls=0)  # R69 extra totals
     assert h.last_texts() == want

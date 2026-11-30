@@ -145,7 +145,9 @@ def test_command_in_every_draft_state_one_notice(mk, state, cmd):
         assert MENU_CMDS[cmd] in body[0]
     if cmd in ("/menu", "/start"):
         kb = new[-1]["reply_markup"]
-        assert kb["is_persistent"] is True and len(sum(kb["keyboard"], [])) == 4
+        assert (
+            kb["is_persistent"] is True and len(sum(kb["keyboard"], [])) == 7
+        )  # R65/R64: six buttons, plus «Мої групи» (R83)
 
 
 @pytest.mark.parametrize(
@@ -484,7 +486,7 @@ def test_rate_limit_429_and_migrate_texts_reach_user(mk):
     assert h.ctx.drafts.get(USER).state == drafts.PREVIEW and h.quota_total() == 0
     h2 = mk()
     h2.run(go(h2, migrate))
-    assert h2.last_texts() == texts.BOT_UNAVAILABLE and h2.ctx.halted
+    assert h2.last_texts() == texts.PUBLISH_FAILED and not h2.rt.halted  # R80: moved
 
 
 def test_kind_label_reply_vs_gossip(mk):
@@ -589,8 +591,19 @@ def test_wire_set_and_delete_my_commands_scopes(mk):
     cmds = json.loads(w[2][1]["commands"])
     assert cmds == [{"command": c, "description": d} for c, d in texts.COMMANDS]
     assert [c["command"] for c in cmds] == [
-        "start", "menu", "gossip", "mygossips", "stats", "rules", "privacy", "help", "cancel",
-    ]  # fmt: skip
+        "start",
+        "menu",
+        "gossip",
+        "confess",
+        "poll",
+        "mygossips",
+        "groups",
+        "stats",
+        "rules",
+        "privacy",
+        "help",
+        "cancel",
+    ]  # fmt: skip  (R55 as amended by R63-R65 and R83: twelve commands)
     for c in cmds:
         assert 1 <= len(c["command"]) <= 32 and 3 <= len(c["description"]) <= 256
         assert c["command"] == c["command"].lower()
@@ -988,7 +1001,7 @@ def test_mutation_cancel_sending_guard_removed_is_caught(mk, monkeypatch):
 
 
 def test_mutation_mn_membership_removed_is_caught(mk, monkeypatch):
-    anchor = "if not await cb_member(ctx, bot, cb):\n            if not _busy(ctx, uid):"
+    anchor = "if await cb_member(ctx, bot, cb) is None:\n            if not _busy(ctx, uid):"
     fake = _mutated_build_dispatcher(
         anchor, "if False:\n            if not _busy(ctx, uid):", monkeypatch
     )

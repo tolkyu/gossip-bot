@@ -14,27 +14,31 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
-    from bot.handlers import AppContext
+    from bot.groups import GroupContext
 
 
 def _mac(secret: bytes, message: str) -> str:
     return hmac.new(secret, message.encode(), hashlib.sha256).hexdigest()
 
 
-def owner_key(secret: bytes, chat: int, pub_id: int, uid: int) -> str:
-    return _mac(secret, f"owner:{chat}:{pub_id}:{uid}")
+def owner_key(secret: bytes, scope: str | int, number: int, uid: int) -> str:
+    return _mac(secret, f"owner:{scope}:{number}:{uid}")
 
 
-def quota_key(secret: bytes, chat: int, day: str, uid: int) -> str:
-    return _mac(secret, f"quota:{chat}:{day}:{uid}")
+def quota_key(secret: bytes, scope: str | int, day: str, uid: int) -> str:
+    return _mac(secret, f"quota:{scope}:{day}:{uid}")
 
 
-def report_key(secret: bytes, chat: int, pub_id: int, uid: int) -> str:
-    return _mac(secret, f"report:{chat}:{pub_id}:{uid}")
+def report_key(secret: bytes, scope: str | int, number: int, uid: int) -> str:
+    return _mac(secret, f"report:{scope}:{number}:{uid}")
 
 
-def rquota_key(secret: bytes, chat: int, day: str, uid: int) -> str:
-    return _mac(secret, f"rquota:{chat}:{day}:{uid}")
+def rquota_key(secret: bytes, scope: str | int, day: str, uid: int) -> str:
+    return _mac(secret, f"rquota:{scope}:{day}:{uid}")
+
+
+def member_key(secret: bytes, scope: str | int, uid: int) -> str:
+    return _mac(secret, f"member:{scope}:{uid}")
 
 
 REPORT_DAILY_LIMIT = 10
@@ -77,12 +81,13 @@ class Cooldowns:
 
 @dataclass(frozen=True)
 class Reservation:
-    pub_id: int
+    pub_id: int  # the public number within the group (R86)
     qkey: str
     uid: int
     stamped: float
     prev_stamp: float | None
     parent_message_id: int | None = None
+    chat_id: int = 0  # chat the row was reserved for (D33): the send goes there
 
 
 @dataclass(frozen=True)
@@ -91,87 +96,62 @@ class Refused:
     value: int  # seconds remaining or the daily limit
 
 
-def reserve(ctx: AppContext, uid: int, kind: str, parent_id: int | None) -> Reservation | Refused:
+def delete_at_for(now: int, ttl_hours: int) -> int | None:
+    """Epoch of disappearance rounded up to 10 minutes (R67); None = never."""
+    if ttl_hours <= 0:
+        return None
+    return -(-(now + ttl_hours * 3600) // 600) * 600
+
+
+def reserve(
+    gc: GroupContext,
+    uid: int,
+    kind: str,
+    parent_id: int | None,
+    fmt: str = "gossip",
+    ttl_hours: int = 0,
+) -> Reservation | Refused:
     """Atomically check and consume quota and insert the ``pending`` row (D5, D16)."""
-    s = ctx.settings
-    mono = ctx.mono()
-    ctx.cooldowns.prune(mono, s.rate_limit)
-    wait = ctx.cooldowns.remaining(uid, mono, s.rate_limit)
+    app = gc.app
+    s = app.settings
+    mono = app.mono()
+    gc.rt.cooldowns.prune(mono, s.rate_limit)
+    wait = gc.rt.cooldowns.remaining(uid, mono, s.rate_limit)
     if wait > 0:
         return Refused("cooldown", wait)
-    day = local_day(ctx.now(), s.tz)
-    qkey = quota_key(s.secret, s.group_chat_id, day, uid)
-    purged = 0
-    parent_mid: int | None = None
-    with ctx.db.tx() as conn:
-        if kind == "reply":
-            parent = conn.execute(
-                "SELECT message_id FROM publications "
-                "WHERE id=? AND chat_id=? AND status='published'",
-                (parent_id, s.group_chat_id),
-            ).fetchone()
-            if parent is None:
-                return Refused("parent", 0)
-            parent_mid = parent[0]
-        row = conn.execute("SELECT count FROM quota WHERE key=?", (qkey,)).fetchone()
-        count = row[0] if row else 0
-        if count >= s.daily_limit:
-            return Refused("daily", s.daily_limit)
-        conn.execute(
-            "INSERT INTO quota (key, day, count) VALUES (?, ?, 1) "
-            "ON CONFLICT (key) DO UPDATE SET count = count + 1",
-            (qkey, day),
-        )
-        cur = conn.execute(
-            "INSERT INTO publications (chat_id, kind, parent_id, status, day) "
-            "VALUES (?, ?, ?, 'pending', ?)",
-            (s.group_chat_id, kind, parent_id, day),
-        )
-        pub_id = cur.lastrowid
-        assert pub_id is not None
-        conn.execute(
-            "UPDATE publications SET owner_hash=? WHERE id=?",
-            (owner_key(s.secret, s.group_chat_id, pub_id, uid), pub_id),
-        )
-        purged = conn.execute("DELETE FROM quota WHERE day < ?", (day,)).rowcount
-    if purged:
-        ctx.db.checkpoint()
-    prev = ctx.cooldowns.stamp(uid, mono)
-    return Reservation(pub_id, qkey, uid, mono, prev, parent_mid)
+    day = local_day(app.now(), s.tz)
+    qkey = gc.quota_key(day, uid)
+    out = gc.db.reserve(
+        kind=kind,
+        parent_number=parent_id,
+        day=day,
+        fmt=fmt,
+        delete_at=delete_at_for(app.now(), ttl_hours),
+        qkey=qkey,
+        daily_limit=s.daily_limit,
+        owner_of=lambda number: gc.owner_key(number, uid),
+    )
+    if isinstance(out, str):
+        return Refused(out, 0 if out == "parent" else s.daily_limit)
+    if out.purged:
+        gc.db.checkpoint()
+    prev = gc.rt.cooldowns.stamp(uid, mono)
+    return Reservation(out.number, qkey, uid, mono, prev, out.parent_message_id, out.chat_id)
 
 
-def finalize_published(ctx: AppContext, res: Reservation, message_id: int) -> None:
-    with ctx.db.tx() as conn:
-        conn.execute(
-            "UPDATE publications SET status='published', message_id=? "
-            "WHERE id=? AND status='pending'",
-            (message_id, res.pub_id),
-        )
+def finalize_published(gc: GroupContext, res: Reservation, message_id: int) -> None:
+    gc.db.finalize_published(res.pub_id, message_id)
 
 
-def finalize_unknown(ctx: AppContext, res: Reservation) -> None:
+def finalize_unknown(gc: GroupContext, res: Reservation) -> None:
     """Ambiguous outcome: quota and cooldown stay consumed, owner hash is dropped."""
-    with ctx.db.tx() as conn:
-        conn.execute(
-            "UPDATE publications SET status='unknown', owner_hash=NULL "
-            "WHERE id=? AND status='pending'",
-            (res.pub_id,),
-        )
-    ctx.db.checkpoint()
+    gc.db.finalize_unknown(res.pub_id)
 
 
-def finalize_failed(ctx: AppContext, res: Reservation) -> None:
+def finalize_failed(gc: GroupContext, res: Reservation) -> None:
     """Definite failure: refund the quota unit and restore the previous cooldown."""
-    with ctx.db.tx() as conn:
-        conn.execute(
-            "UPDATE publications SET status='failed', owner_hash=NULL "
-            "WHERE id=? AND status='pending'",
-            (res.pub_id,),
-        )
-        conn.execute("UPDATE quota SET count = count - 1 WHERE key=? AND count > 0", (res.qkey,))
-        conn.execute("DELETE FROM quota WHERE key=? AND count = 0", (res.qkey,))
-    ctx.cooldowns.restore(res.uid, res.stamped, res.prev_stamp)
-    ctx.db.checkpoint()
+    gc.db.finalize_failed(res.pub_id, res.qkey)
+    gc.rt.cooldowns.restore(res.uid, res.stamped, res.prev_stamp)
 
 
 class Throttle:

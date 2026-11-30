@@ -1,8 +1,8 @@
 # STATE
-- Phase: 5 — delivered 2026-11-29 (MVP + commands R55-R62); all tasks T0-T13 DONE
-- Evidence: pytest 956 passed; ruff check/format clean; Docker image built, hardened container exercised offline; Compose config valid
-- Not done: never run against real Telegram; nothing committed to git
+- Phase: release 2.0 deployed 2026-11-30 (includes 1.1, 1.2); owner live check pending
+- Evidence: 2.0 final pytest 1813 passed (2026-11-30); security T28 no critical/high; migration and rollback rehearsed in Docker
+- MVP pushed to github.com/tolkyu/gossip-bot; no Claude attribution in commits. Production container runs from this repo: do not restart it without owner OK
 - Limitations: no author blocking (D20); T13 LOW-A..D; cooldown resets on restart; unknown posts are handled manually; final small edits (D25) not re-reviewed by security/QA agents
-- Next: owner's test-group check, then production. Full report: `.harness/REPORT.md`
-- Decisions: `.harness/DECISIONS.md` D1-D25
+- Active: none. Rollback: volume gossip-bot_backup-mvp and image gossip-bot-mvp:rollback (v1 data; delete both after owner acceptance)
+- Decisions: `.harness/DECISIONS.md` D1-D38
 - The owner has a local `.env`: never read it

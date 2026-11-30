@@ -15,6 +15,7 @@ from aiogram.methods import TelegramMethod
 from aiogram.types import (
     Chat,
     ChatMemberAdministrator,
+    ChatMemberBanned,
     ChatMemberLeft,
     ChatMemberMember,
     ChatMemberOwner,
@@ -47,10 +48,15 @@ class FakeSession(BaseSession):
         super().__init__()
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.members: dict[int, str] = {}  # uid -> status; absent = "left"
+        # (chat id, uid) -> status: wins over ``members`` (several groups, R82)
+        self.chat_members: dict[tuple[int, int], str] = {}
         self._script: dict[tuple[str, int | None], deque[Any]] = defaultdict(deque)
         self._next_mid = 1000
         self.admins: list[tuple[int, bool]] = []  # (uid, is_bot) for GetChatAdministrators
         self.chat_type = "supergroup"
+        self.chats: dict[int, str] = {}  # chat id -> the bot's own status there (default: members)
+        self.titles: dict[int, str] = {}  # chat id -> title answered by GetChat
+        self.chat_types: dict[int, str] = {}  # chat id -> type answered by GetChat
 
     def script(self, method: str, outcome: Any, chat_id: int | None = None) -> None:
         """Queue an outcome: exception to raise, asyncio.Event gate, or a callable."""
@@ -78,6 +84,9 @@ class FakeSession(BaseSession):
             queue = self._script.get(key)
             if queue:
                 outcome = queue.popleft()
+                if isinstance(outcome, tuple):  # (gate, exception): wait for the gate, then fail
+                    await outcome[0].wait()
+                    raise outcome[1]
                 if isinstance(outcome, BaseException):
                     raise outcome
                 if isinstance(outcome, asyncio.Event):
@@ -88,20 +97,27 @@ class FakeSession(BaseSession):
         return self._default(name, payload)
 
     def _default(self, name: str, payload: dict[str, Any]) -> Any:
-        if name in {"SendMessage", "SendPhoto", "SendVideo"}:
+        if name in {"SendMessage", "SendPhoto", "SendVideo", "SendPoll"}:
             self._next_mid += 1
             chat_id = payload["chat_id"]
             chat = Chat(id=chat_id, type="private" if chat_id > 0 else "supergroup")
             return Message(message_id=self._next_mid, date=datetime.now(UTC), chat=chat)
         if name == "GetChatMember":
             uid = payload["user_id"]
-            return _member(uid, self.members.get(uid, "left"))
+            if (payload["chat_id"], uid) in self.chat_members:
+                return _member(uid, self.chat_members[payload["chat_id"], uid], uid == BOT_ID)
+            if uid == BOT_ID and payload["chat_id"] in self.chats:
+                return _member(uid, self.chats[payload["chat_id"]], True)
+            return _member(uid, self.members.get(uid, "left"), uid == BOT_ID)
         if name == "GetChatAdministrators":
             return [_member(uid, "administrator", is_bot) for uid, is_bot in self.admins]
         if name == "GetMe":
             return User(id=BOT_ID, is_bot=True, first_name="bot", username="gossip_test_bot")
         if name == "GetChat":
-            return Chat(id=payload["chat_id"], type=self.chat_type)
+            cid = payload["chat_id"]
+            return Chat(
+                id=cid, type=self.chat_types.get(cid, self.chat_type), title=self.titles.get(cid)
+            )
         return True
 
 
@@ -113,6 +129,8 @@ def _member(uid: int, status: str, is_bot: bool = False) -> Any:
         return ChatMemberOwner(status="creator", user=user, is_anonymous=False)
     if status in {"administrator", "admin_del", "admin_nodel"}:
         return ChatMemberAdministrator.model_validate(_admin(user, status != "admin_nodel"))
+    if status == "kicked":
+        return ChatMemberBanned(status="kicked", user=user, until_date=datetime.now(UTC))
     if status == "restricted_in":
         return ChatMemberRestricted.model_validate(_restricted(user, True))
     if status == "restricted_out":

@@ -18,13 +18,13 @@ from aiogram.types import (
 )
 from dotenv import load_dotenv
 
-from bot import drafts, limits, logs, texts
+from bot import drafts, groups, limits, logs, texts
 from bot.config import ConfigError, Settings, load_settings
 from bot.db import Database
 from bot.handlers import AppContext, build_dispatcher
 
 GRACE = 25.0
-ALLOWED_UPDATES = ["message", "callback_query"]
+ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"]
 
 
 async def register_commands(bot: Bot) -> None:
@@ -44,16 +44,14 @@ async def register_commands(bot: Bot) -> None:
 
 
 async def startup_checks(bot: Bot, settings: Settings, ctx: AppContext) -> None:
+    """getMe (an invalid token or a network failure raises: exit 1), webhook, commands.
+
+    Rights are no longer checked here (R89): groups become pending and the reconcile loop
+    activates them.
+    """
     me = await bot.get_me()
     ctx.bot_username = me.username or ""
-    chat = await bot.get_chat(settings.group_chat_id)
-    if chat.type not in {"group", "supergroup"}:
-        raise RuntimeError("not a group")
-    member = await bot.get_chat_member(settings.group_chat_id, me.id)
-    if member.status != "creator" and not (
-        member.status == "administrator" and getattr(member, "can_delete_messages", False)
-    ):
-        raise RuntimeError("bot cannot delete messages")
+    ctx.bot_id = me.id
     await bot.delete_webhook(drop_pending_updates=False)
     await register_commands(bot)
 
@@ -71,8 +69,11 @@ async def amain(
     db: Database | None = None
     bot: Bot | None = None
     try:
-        db = Database(settings.database_path)
-        db.purge(limits.local_day(int(time.time()), settings.tz))
+        db = Database(settings.database_path, settings.legacy_chat_id, tz=settings.tz)
+        today = limits.local_day(int(time.time()), settings.tz)
+        if settings.legacy_chat_id is not None:
+            groups.ensure_legacy(db, settings.legacy_chat_id, today, int(time.time()))
+        db.purge(today)
         logs.event("recovered", count=db.recover())
         ctx = AppContext(settings, db, drafts.DraftStore(time.monotonic))
         bot = (bot_factory or make_bot)(settings)
